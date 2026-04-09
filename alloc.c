@@ -1,6 +1,6 @@
 #include "alloc.h"
 
-// This node represents a block in the free list (metadata + next node)
+// Node for free list
 typedef struct node {
     void* addr;
     size_t size;
@@ -8,66 +8,130 @@ typedef struct node {
     struct node* next;
 } node;
 
-
-// Create a pointer to the start of the allocated page by mmap
-
-
-// Create a pointer to the head of the free list
-
+// Global variables
+static void* memory_start = NULL;
+static node* head = NULL;
 
 /*
 init_alloc()
-- Use mmap to obtain a single 4KB page from the OS
-- think about how the free list should look initially; one node may represent the entire page at the start
-- failure cases would require to be addresssed 
 */
 int init_alloc(){
+    // Allocate 4KB page
+    memory_start = mmap(NULL, PAGESIZE, PROT_READ | PROT_WRITE, 
+                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 
-    // obtain memory from OS
+    if(memory_start == MAP_FAILED)
+        return 1;
 
-    // create initial free list node and set up its initial state
+    // Create initial free node
+    head = (node*) malloc(sizeof(node));
+    if(head == NULL)
+        return 1;
 
+    head->addr = memory_start;
+    head->size = PAGESIZE;
+    head->free = 1;
+    head->next = NULL;
+
+    return 0;
 }
-
 
 /*
 cleanup()
-- This function is used for releasing any memory acquired during initialization
-- Consider what should happen if nothing was initialized
 */
 int cleanup(){
+    if(memory_start == NULL)
+        return 1;
 
+    // Free linked list
+    node* temp = head;
+    while(temp){
+        node* next = temp->next;
+        free(temp);
+        temp = next;
+    }
+
+    // Return memory to OS
+    if(munmap(memory_start, PAGESIZE) == -1)
+        return 1;
+
+    memory_start = NULL;
+    head = NULL;
+
+    return 0;
 }
-
 
 /*
 alloc(req_size)
-- consider constraints on requested size (e.g., alignment)
-- think about how to search the free list (e.g., first fit etc.)
-- a larger block might be divided into two parts
-- one part may be returned, the other remains free
 */
 char *alloc(int req_size){
 
-    // validate the request (should be non-zero and multiple of 8)
+    // Validate size
+    if(req_size <= 0 || req_size % MINALLOC != 0)
+        return NULL;
 
-    // search through the free list
+    node* curr = head;
 
-    // split the found suitable block
+    // First-fit search
+    while(curr){
+        if(curr->free && curr->size >= req_size){
 
-    // update allocation state
+            // Split if larger
+            if(curr->size > req_size){
+                node* new_node = (node*) malloc(sizeof(node));
+                if(new_node == NULL)
+                    return NULL;
+
+                new_node->addr = (char*)curr->addr + req_size;
+                new_node->size = curr->size - req_size;
+                new_node->free = 1;
+                new_node->next = curr->next;
+
+                curr->next = new_node;
+                curr->size = req_size;
+            }
+
+            curr->free = 0;
+            return (char*) curr->addr;
+        }
+
+        curr = curr->next;
+    }
+
+    return NULL; // no suitable block
 }
-
 
 /*
 dealloc(p)
-- consider how to locate the block corresponding to p
-- freeing may involve updating metadata
-- adjacent free blocks might have to be combined
 */
 void dealloc(char *p){
 
-    // locate block in list and mark it free
+    if(p == NULL)
+        return;
 
-    // merge with free neighbors if there are ones
+    node* curr = head;
+
+    // Find node
+    while(curr){
+        if(curr->addr == p){
+            curr->free = 1;
+            break;
+        }
+        curr = curr->next;
+    }
+
+    // Merge adjacent free blocks
+    curr = head;
+    while(curr && curr->next){
+        if(curr->free && curr->next->free){
+            node* temp = curr->next;
+
+            curr->size += temp->size;
+            curr->next = temp->next;
+
+            free(temp);
+        } else {
+            curr = curr->next;
+        }
+    }
 }
